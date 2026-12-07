@@ -3,6 +3,7 @@ import json
 
 END_OF_TEXT = "<|endoftext|>"
 
+
 def get_pair_counts(sequences):
     """Count adjacent token pairs across all sequences."""
     counts = Counter()
@@ -13,6 +14,7 @@ def get_pair_counts(sequences):
             counts[pair] += 1
 
     return counts
+
 
 def merge_pair(sequences, pair, new_id):
     """Replace every occurrence of a pair with one new token."""
@@ -37,72 +39,6 @@ def merge_pair(sequences, pair, new_id):
         merged_sequences.append(merged)
 
     return merged_sequences
-
-
-def train_bpe(texts, num_merges=100):
-    """Learn BPE merges from a list of text strings."""
-
-    # Convert every string into UTF-8 byte IDs.
-    sequences = [
-        list(text.encode("utf-8"))
-        for text in texts
-    ]
-
-    merges = []
-    next_id = 256
-
-    for step in range(num_merges):
-        pair_counts = get_pair_counts(sequences)
-
-        if not pair_counts:
-            break
-
-        # Find the most frequent adjacent pair.
-        best_pair, frequency = pair_counts.most_common(1)[0]
-
-        # Stop if no pair appears more than once.
-        if frequency < 2:
-            break
-
-        # Merge that pair throughout the dataset.
-        sequences = merge_pair(
-            sequences,
-            best_pair,
-            next_id
-        )
-
-        merges.append({
-            "left": best_pair[0],
-            "right": best_pair[1],
-            "new_id": next_id,
-            "frequency": frequency
-        })
-
-        next_id += 1
-
-        if (step + 1) % 10 == 0:
-            print(
-                f"Merges learned: {step + 1}, "
-                f"latest pair frequency: {frequency}"
-            )
-
-    return merges
-
-
-
-def encode(text, merges):
-    """Convert text into token IDs, recognizing the special token."""
-    tokens = []
-    parts = text.split(END_OF_TEXT)
-
-    for index, part in enumerate(parts):
-        tokens.extend(encode_bytes(part, merges))
-
-        # Add the special token between separated text parts.
-        if index < len(parts) - 1:
-            tokens.append(256 + len(merges))
-
-    return tokens
 
 
 def encode_bytes(text, merges):
@@ -134,6 +70,63 @@ def encode_bytes(text, merges):
     return tokens
 
 
+def train_bpe(texts, num_merges=100):
+    """Learn BPE merges from a list of text strings."""
+    sequences = [
+        list(text.encode("utf-8"))
+        for text in texts
+    ]
+
+    merges = []
+    next_id = 256
+
+    for step in range(num_merges):
+        pair_counts = get_pair_counts(sequences)
+
+        if not pair_counts:
+            break
+
+        best_pair, frequency = pair_counts.most_common(1)[0]
+
+        if frequency < 2:
+            break
+
+        sequences = merge_pair(
+            sequences,
+            best_pair,
+            next_id
+        )
+
+        merges.append({
+            "left": best_pair[0],
+            "right": best_pair[1],
+            "new_id": next_id,
+            "frequency": frequency
+        })
+
+        next_id += 1
+
+        if (step + 1) % 10 == 0:
+            print(
+                f"Merges learned: {step + 1}, "
+                f"latest pair frequency: {frequency}"
+            )
+
+    return merges
+
+
+def encode(text, merges):
+    """Convert text into token IDs, recognizing the special token."""
+    tokens = []
+    parts = text.split(END_OF_TEXT)
+
+    for index, part in enumerate(parts):
+        tokens.extend(encode_bytes(part, merges))
+
+        if index < len(parts) - 1:
+            tokens.append(256 + len(merges))
+
+    return tokens
 
 
 def decode(token_ids, merges):
@@ -151,7 +144,6 @@ def decode(token_ids, merges):
             + token_bytes[merge["right"]]
         )
 
-    output = []
     current_bytes = bytearray()
 
     for token_id in token_ids:
@@ -161,7 +153,6 @@ def decode(token_ids, merges):
             current_bytes.extend(token_bytes[token_id])
 
     return bytes(current_bytes).decode("utf-8")
-
 
 
 def save_tokenizer(merges, path="tokenizer.json"):
@@ -189,103 +180,94 @@ def load_tokenizer(path="tokenizer.json"):
     return merges, vocab_size
 
 
+if __name__ == "__main__":
+    with open("prepared_dataset.json", "r", encoding="utf-8") as file:
+        texts = json.load(file)
 
-# Load our prepared dataset.
-with open("prepared_dataset.json", "r", encoding="utf-8") as file:
-    texts = json.load(file)
+    merges = train_bpe(texts, num_merges=100)
 
-# Learn up to 100 merges.
-merges = train_bpe(texts, num_merges=100)
+    with open("bpe_merges.json", "w", encoding="utf-8") as file:
+        json.dump(merges, file, indent=2)
 
-# Save the learned merge rules.
-with open("bpe_merges.json", "w", encoding="utf-8") as file:
-    json.dump(merges, file, indent=2)
+    print(f"\nTraining examples: {len(texts)}")
+    print(f"Total merges learned: {len(merges)}")
+    print("First five merges:")
 
-print(f"\nTraining examples: {len(texts)}")
-print(f"Total merges learned: {len(merges)}")
-print("First five merges:")
+    for merge in merges[:5]:
+        print(merge)
 
-for merge in merges[:5]:
-    print(merge)
+    test_text = "def square(n):\n    return n * n"
 
-
-# Test encoding and decoding.
-test_text = "def square(n):\n    return n * n"
-
-token_ids = encode(test_text, merges)
-reconstructed = decode(token_ids, merges)
-
-print("\nOriginal text:")
-print(test_text)
-
-print("\nToken IDs:")
-print(token_ids)
-
-print("\nReconstructed text:")
-print(reconstructed)
-
-assert reconstructed == test_text
-print("\nRound-trip test passed!")
-
-
-
-print("\nTesting the full dataset...")
-
-total_bytes = 0
-total_tokens = 0
-
-for index, text in enumerate(texts, start=1):
-    token_ids = encode(text, merges)
+    token_ids = encode(test_text, merges)
     reconstructed = decode(token_ids, merges)
 
-    assert reconstructed == text, (
-        f"Round-trip failed on example {index}"
+    print("\nOriginal text:")
+    print(test_text)
+
+    print("\nToken IDs:")
+    print(token_ids)
+
+    print("\nReconstructed text:")
+    print(reconstructed)
+
+    assert reconstructed == test_text
+    print("\nRound-trip test passed!")
+
+    print("\nTesting the full dataset...")
+
+    total_bytes = 0
+    total_tokens = 0
+
+    for index, text in enumerate(texts, start=1):
+        token_ids = encode(text, merges)
+        reconstructed = decode(token_ids, merges)
+
+        assert reconstructed == text, (
+            f"Round-trip failed on example {index}"
+        )
+
+        total_bytes += len(text.encode("utf-8"))
+        total_tokens += len(token_ids)
+
+    print(f"Examples tested: {len(texts)}")
+    print(f"Original bytes: {total_bytes}")
+    print(f"Token count: {total_tokens}")
+    print(
+        f"Average bytes per token: "
+        f"{total_bytes / total_tokens:.2f}"
     )
+    print("All round-trip tests passed!")
 
-    total_bytes += len(text.encode("utf-8"))
-    total_tokens += len(token_ids)
+    save_tokenizer(merges)
 
-print(f"Examples tested: {len(texts)}")
-print(f"Original bytes: {total_bytes}")
-print(f"Token count: {total_tokens}")
-print(
-    f"Average bytes per token: "
-    f"{total_bytes / total_tokens:.2f}"
-)
-print("All round-trip tests passed!")
+    loaded_merges, vocab_size = load_tokenizer()
 
-save_tokenizer(merges)
+    test_text = "def square(n):\n    return n * n"
 
+    token_ids = encode(test_text, loaded_merges)
+    reconstructed = decode(token_ids, loaded_merges)
 
-loaded_merges, vocab_size = load_tokenizer()
+    assert reconstructed == test_text
+    assert vocab_size == 257 + len(loaded_merges)
 
-test_text = "def square(n):\n    return n * n"
+    print(f"Vocabulary size: {vocab_size}")
+    print("Tokenizer save/load test passed!")
 
-token_ids = encode(test_text, loaded_merges)
-reconstructed = decode(token_ids, loaded_merges)
+    loaded_merges, vocab_size = load_tokenizer()
 
-assert reconstructed == test_text
-assert vocab_size == 257 + len(loaded_merges)
+    test_text = "def square(n):\n    return n * n"
 
-print(f"Vocabulary size: {vocab_size}")
-print("Tokenizer save/load test passed!")
+    ids = encode(test_text, loaded_merges)
+    assert decode(ids, loaded_merges) == test_text
 
+    special_text = "hello<|endoftext|>"
+    special_ids = encode(special_text, loaded_merges)
 
-loaded_merges, vocab_size = load_tokenizer()
+    assert special_ids[-1] == 256 + len(loaded_merges)
+    assert decode(special_ids, loaded_merges) == special_text
 
-test_text = "def square(n):\n    return n * n"
+    assert vocab_size == 257 + len(loaded_merges)
 
-ids = encode(test_text, loaded_merges)
-assert decode(ids, loaded_merges) == test_text
-
-special_text = "hello<|endoftext|>"
-special_ids = encode(special_text, loaded_merges)
-
-assert special_ids[-1] == 256 + len(loaded_merges)
-assert decode(special_ids, loaded_merges) == special_text
-
-assert vocab_size == 257 + len(loaded_merges)
-
-print("Ordinary text test passed!")
-print("Special token test passed!")
-print(f"Vocabulary size: {vocab_size}")
+    print("Ordinary text test passed!")
+    print("Special token test passed!")
+    print(f"Vocabulary size: {vocab_size}")
